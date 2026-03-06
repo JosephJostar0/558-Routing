@@ -1,0 +1,14 @@
+name: llm-router
+channels:
+  - conda-forge
+dependencies:
+  - python=3.12  # 使用较新的 Python 版本
+  - pip
+  - grpcio
+  - grpcio-tools
+  - protobuf
+  - numpy        # 用于 LUCB 矩阵运算
+  - pydantic     # 用于现代配置管理 (健壮的类型检查)
+  - pyyaml       # 读取配置文件
+  - typing_extensions
+  - typer        # CLI 体验

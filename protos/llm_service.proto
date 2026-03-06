@@ -1,0 +1,60 @@
+syntax = "proto3";
+
+package llm_service;
+
+// 定义 Worker 提供的服务
+service LLMWorker {
+    // 核心方法：接收 Prompt 特征，返回推理结果
+    rpc Predict (PredictRequest) returns (PredictResponse) {}
+
+    // 混沌控制接口：运行时动态修改 Worker 的模拟参数
+    // 仅在实验框架中使用，模拟生产中的节点降级 / 网络拥塞
+    rpc UpdateProfile (ProfileUpdateRequest) returns (ProfileUpdateResponse) {}
+}
+
+// 请求体：模拟发给 LLM 的请求
+message PredictRequest {
+    string request_id = 1;      // 请求唯一ID
+
+    // 这里对应 Contextual Bandit 的 Context Vector (x_t)
+    // 当前维度: [complexity, length, domain_id, retry_count_normalized]
+    repeated float features = 2;
+
+    // 模拟的 Prompt 内容 (仿真中可能只用 features，但保留此字段以备不时之需)
+    string raw_prompt = 3;
+
+    // ——— 会话与状态字段 ———
+    string session_id = 4;      // 会话 ID，同一对话的所有轮次共享
+    int32  turn_index = 5;      // 当前是第几轮（0-based）
+
+    // 用户重试次数：由客户端根据"动态耐心衰减"模型累计
+    // 路由器将其注入特征向量第 4 维，供 LUCB 感知用户挫败程度
+    int32  retry_count = 6;
+}
+
+// 响应体：Worker 的返回
+message PredictResponse {
+    string request_id = 1;
+    string worker_id = 2;       // 哪个节点处理的 (e.g., "worker-mistral-1")
+
+    // 模拟的输出结果 (Success/Fail 或者是具体的文本)
+    bool success = 3;           // 简化版：任务是否成功完成 (用于计算 Reward)
+
+    // 模拟的延迟 (用于 Reward 惩罚项)
+    float latency_ms = 4;
+}
+
+// ——— 混沌控制消息 ———
+
+// 运行时注入：动态覆写指定 Worker 的模拟参数（0 值表示"不修改"）
+message ProfileUpdateRequest {
+    string worker_id        = 1;  // 目标 Worker ID（校验用，Worker 自身已知）
+    float  capability_score = 2;  // 新能力值 (0.0 = 不修改)
+    float  base_latency_ms  = 3;  // 新基础延迟 (0.0 = 不修改)
+    float  latency_std      = 4;  // 新延迟标准差 (0.0 = 不修改)
+}
+
+message ProfileUpdateResponse {
+    bool   success        = 1;
+    string message        = 2;   // 更新后的参数摘要，便于实验日志核对
+}

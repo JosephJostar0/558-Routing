@@ -1,0 +1,249 @@
+\documentclass[11pt, a4paper]{article}
+
+% --- 基础页面设置 ---
+\usepackage[a4paper, top=2.5cm, bottom=2.5cm, left=2cm, right=2cm]{geometry}
+\usepackage{fontspec}
+
+% --- 修改后的 Babel 配置区 ---
+\usepackage[bidi=basic, provide=*]{babel} % 移除这里的 english
+
+% 使用 babelprovide 统一导入
+\babelprovide[import, main, onchar=ids font]{english} % 设为主要语言 (main)
+% \babelprovide[import, onchar=ids font]{chinese}
+
+% 设置字体
+\babelfont{rm}{Noto Sans}
+% \babelfont[chinese]{rm}{Noto Sans CJK SC}
+
+% --- 常用宏包 ---
+\usepackage{amsmath, amssymb, amsfonts} % 数学
+\usepackage{booktabs}                   % 三线表
+\usepackage{algorithm}                  % 算法框
+\usepackage{algpseudocode}              % 伪代码
+\usepackage{cite}                       % 引用
+\usepackage{graphicx}                   % 图片
+\usepackage{tikz}                       % 绘图
+\usetikzlibrary{arrows.meta, positioning, shapes.geometric, calc, backgrounds}
+\usepackage{authblk}
+
+\usepackage{hyperref}                   % 超链接 (最后加载)
+% --- 论文信息设置 ---
+\title{
+    \vspace{-1cm} % 向上微调，减少顶部留白
+    \huge \textbf{Context-Aware Dynamic Routing for Heterogeneous LLM Clusters via Linear Upper Confidence Bound} \\
+    \vspace{0.3cm}
+    \large \textit{Final Project Report for TCSS 558: Distributed Systems} % 增加副标题
+}
+
+\author[1]{%
+    \textbf{Bohan Xiong}\thanks{Source code is available at: \url{https://github.com/your-repo-link}} \\ 
+    \texttt{bohanx2@uw.edu}%
+}
+
+\affil[1]{%
+    School of Engineering and Technology \\
+    University of Washington Tacoma%
+}
+
+% 自定义日期部分，包含导师信息
+\date{
+    \vspace{0.5cm}
+    \textbf{Advisor:} Dr. Dongfang Zhao \\
+    \vspace{0.2cm}
+    \today
+}
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+Large Language Model (LLM) inference clusters are increasingly heterogeneous, typically mixing fast, lightweight models with slow, reasoning-capable ones. Current static routing policies often fail in deep, multi-turn dialogue sessions, either wasting computational resources or falling into a "fast failure trap" where complex queries are repeatedly routed to weak nodes. In this report, we propose a dynamic, per-turn routing architecture based on the Linear Upper Confidence Bound (LUCB) contextual bandit algorithm. Our approach embeds the user's normalized retry count into the state space to implicitly capture task complexity. Furthermore, it incorporates a composite reward function that penalizes latency and RPC failures to align directly with user experience. Experimental results across highly heterogeneous simulated environments demonstrate that LUCB successfully circumvents the fast failure trap, significantly reduces user friction in deep sessions, and maintains extreme system robustness under unpredictable node degradation.
+\end{abstract}
+
+\newpage
+
+\section{Introduction}
+The proliferation of Large Language Model (LLM) services has led to highly heterogeneous inference clusters. Enterprise gateways typically route requests across a mix of lightweight, fast models (e.g., Gemini Flash, Claude Haiku) and computationally heavy, reasoning-capable models (e.g., Gemini Pro, Claude Opus). The core challenge in managing these heterogeneous clusters lies in dynamically balancing response latency and generation quality for diverse user queries. Recent works, such as RouteLLM \cite{routellm}, have demonstrated that intelligently routing queries between strong and weak models can significantly reduce costs while maintaining response quality.
+
+Current "Auto" routing mechanisms and static heuristic policies fail to adapt to complex, multi-turn interactions and system volatility. This failure manifests in two primary ways. First, \textit{Context Evolution}: dialogue complexity often escalates within a single session (e.g., transitioning from a simple formatting task to complex system design). Static routing binds a session to a single node based on the initial prompt, leading to either wasted compute (over-provisioning) or failed responses (under-provisioning). Second, \textit{The Fast Failure Trap}: traditional load balancing algorithms like Least Outstanding Requests (LOR) inherently favor fast nodes because they clear queues quickly. In an LLM context, this routes complex tasks to weak nodes, causing rapid, consecutive failures. While this artificially inflates Queries Per Second (QPS), it severely degrades the success rate and forces repetitive user retries, generating high friction costs and wasting cluster compute.
+
+\begin{figure}[htbp]
+    \centering
+    \begin{tikzpicture}[
+        node distance=1.2cm and 1.8cm,
+        box/.style={rectangle, draw=black!70, fill=gray!10, rounded corners, minimum width=3.2cm, minimum height=1.1cm, align=center, font=\footnotesize, text=black},
+        router/.style={diamond, draw=black!70, fill=blue!10, aspect=2, minimum width=2.4cm, font=\scriptsize\bfseries, align=center, text=black},
+        model_big/.style={rectangle, draw=blue!80, fill=blue!5, minimum width=3.8cm, minimum height=1.3cm, thick, font=\footnotesize\bfseries, align=center, text=black},
+        model_small/.style={rectangle, draw=orange!80, fill=orange!5, minimum width=2.8cm, minimum height=0.9cm, font=\footnotesize\bfseries, align=center, text=black},
+        arrow/.style={-Stealth, thick, draw=black!80},
+        fail_tag/.style={red!80!black, font=\scriptsize\itshape\bfseries, align=center}
+    ]
+
+        % Scenario A: Overkill
+        \node (inputA) [box] {Query: "Fix a typo" \\ (Extremely Simple)};
+        \node (routerA) [router, right=of inputA] {Static Router \\ (Hard-coded)};
+        \node (modelA) [model_big, right=of routerA] {Massive Model \\ (GPT5-Thinking / Claude Opus)};
+        
+        \draw [arrow] (inputA) -- (routerA);
+        \draw [arrow] (routerA) -- (modelA);
+        \node (failA) [below=0.2cm of modelA, fail_tag] {Waste of Compute, \\ Time \& Money!};
+
+        % Scenario B: Under-equipped
+        \node (inputB) [box, below=2.5cm of inputA] {Query: "Design system" \\ (High Complexity)};
+        \node (routerB) [router, right=of inputB] {Static Router \\ (Hard-coded)};
+        \node (modelB) [model_small, right=of routerB] {Mini Model \\ (SLM / 7B Model)};
+        
+        \draw [arrow] (inputB) -- (routerB);
+        \draw [arrow] (routerB) -- (modelB);
+        \node (failB) [below=0.2cm of modelB, fail_tag] {Failed Response / \\ Poor Quality!};
+
+        % Labels
+        \node (labelA) [above=0.2cm of inputA, font=\scriptsize\bfseries\color{black!70}] {Scenario A: Overkill};
+        \node (labelB) [above=0.2cm of inputB, font=\scriptsize\bfseries\color{black!70}] {Scenario B: Under-equipped};
+        
+        % Background boxes
+        \begin{scope}[on background layer]
+            \draw[dashed, black!30, fill=gray!5] ($(inputA.north west)+(-0.3,0.6)$) rectangle ($(modelA.south east)+(0.3,-0.9)$);
+            \draw[dashed, black!30, fill=gray!5] ($(inputB.north west)+(-0.3,0.6)$) rectangle ($(modelB.south east)+(0.3,-0.9)$);
+        \end{scope}
+
+    \end{tikzpicture}
+    \caption{The failure of static routing heuristics. Hard-coded rules cannot adapt to dynamic workloads, resulting in either a massive waste of computational resources (Scenario A) or failed responses due to insufficient capacity (Scenario B).}
+    \label{fig:static_failure}
+\end{figure}
+
+To address these limitations, we formalize the heterogeneous routing dilemma as a Reinforcement Learning problem and propose a dynamic, per-turn routing architecture based on the Linear Upper Confidence Bound (LUCB) contextual bandit algorithm. Unlike static rule-based routers, our system evaluates each interaction turn independently. It constructs a four-dimensional contextual feature vector---comprising prompt complexity, length, domain, and a normalized session retry count---to continuously learn the optimal routing mapping. Furthermore, we optimize directly for user experience by designing a composite reward function that balances execution success against a latency penalty and RPC failure costs.
+
+In summary, our main contributions are as follows:
+\begin{itemize}
+    \item \textbf{Breaking the Fast Failure Trap:} In benchmark evaluations across highly heterogeneous clusters, the LUCB router effectively circumvents the fast failure trap. It trades a necessary reduction in apparent throughput for substantial gains in the absolute success rate, consistently exceeding the baseline quality target.
+    \item \textbf{Unmatched System Robustness:} We integrated a Chaos Engine to simulate sudden high-capacity node degradation and latency spikes. While traditional static policies experienced severe P95 latency spikes under congestion, our approach demonstrated unmatched robustness by instantly identifying the anomaly and dynamically redirecting traffic.
+    \item \textbf{Enhanced Session Efficiency:} By embedding the retry count into the state space, the algorithm successfully learned the hidden correlation between consecutive failures and high task complexity. This mechanism reduced the average number of retries per session and the total dialogue turns required for task resolution.
+\end{itemize}
+
+\section{Related Work}
+Traditional API gateways typically rely on classical load balancing algorithms, such as randomized choices \cite{power_of_two}, Round-Robin (RR), or Least Outstanding Requests (LOR). While foundational, these methods implicitly assume hardware and model homogeneity. Recent studies have highlighted the structural limitations of LOR in large-scale microservice architectures \cite{lor_limitations}. When applied to highly heterogeneous LLM clusters, this architectural degradation manifests precisely as the "Fast Failure Trap": complex queries are disproportionately routed to weak, fast-failing nodes simply because their queues clear quickly. This results in poor actual success rates despite artificially high apparent throughput.
+
+To address the limitations of static routing, recent frameworks like MetaLLM \cite{metallm} and RouteLLM \cite{routellm} have utilized predictive models and offline preference data to balance quality and cost. More closely related to our algorithmic core, Poon et al. \cite{poon_online} recently proposed an online contextual bandit framework to handle unstructured context evolution in multi-LLM selection. However, while their work fundamentally focuses on theoretical regret bounds and high-dimensional prompt feature extraction, our work pivots entirely to the distributed systems perspective. Rather than relying on expensive feature extractors, we construct a zero-latency contextual vector (leveraging the implicit \textit{retry count}) and rigorously evaluate the LUCB algorithm within a highly concurrent, asynchronous gRPC architecture. By introducing a Chaos Engine to simulate unpredictable hardware degradation and explicitly shaping the reward function around RPC failures and latency penalties, our system bridges the critical gap between theoretical bandit routing and production-grade infrastructure robustness.
+
+\section{Methodology}
+
+\subsection{Problem Formulation} 
+We formalize the heterogeneous LLM routing problem as a Contextual Bandit process. At each interaction turn $t$, the system observes a context $x_t \in \mathbb{R}^d$ representing the real-time characteristics of the user query. Following the strong-weak model routing framework established in recent literature \cite{routellm}, the router must select an action $a_t$ from a set of available logical clusters, typically $A = \{W_{fast}, W_{slow}\}$. Upon executing action $a_t$, the system receives a reward $r_t$. 
+
+To explicitly minimize the user's friction cost during deep sessions, the objective is to maximize the cumulative reward, formulated as:
+\begin{equation}
+    r_t = \text{Success}_t - \lambda \times \text{Latency Penalty}_t
+\end{equation}
+where $\text{Success}_t \in \{0, 1\}$ indicates task resolution, and $\lambda$ controls the trade-off between generation quality and response delay.
+
+\subsection{System Architecture}
+To guarantee production-grade throughput, we propose a hierarchical routing architecture built on asynchronous Python \texttt{asyncio} and gRPC channels.
+\begin{itemize}
+    \item \textbf{Tier 1 (Semantic Brain):} The gateway layer executes the LUCB algorithm to extract query intent and distribute the workload to the appropriate logical capability tier ($W_{fast}$ or $W_{slow}$). To ensure microsecond-level latency, the parameter matrix updates are handled asynchronously with eventual consistency.
+    \item \textbf{Tier 2 (Physical Muscle):} Within each logical tier, lightweight load balancers (such as LOR) map the requests to individual physical GPUs.
+\end{itemize}
+
+\subsection{Feature Engineering}
+To avoid the prohibitive latency overhead of neural feature extractors, we construct a zero-cost, 4-dimensional state vector: $x_t = [\text{Complexity}, \text{Length}, \text{Domain}, \text{RetryNormalized}]^T$.
+
+The most critical feature is the \texttt{retry\_count}. Accurately predicting query complexity \textit{a priori} is notoriously difficult. However, consecutive retries directly quantify user friction. By normalizing the retry count and embedding it into the state vector, the algorithm treats retries as a "free" perfect feature. Once a retry occurs, the state vector shifts, instantly signaling the algorithm to escalate the routing to a highly capable reasoning node.
+
+\subsection{LUCB Algorithm and Reward Shaping}
+We adopt the Linear Upper Confidence Bound (LUCB) algorithm. Its linear mapping allows matrix inversion to be computed in microseconds, making it ideal for high-concurrency gateways. The routing decision is determined by:
+\begin{equation}
+    a_t = \arg\max_{a \in A} \left( x_t^T \hat{\theta}_a + \alpha \sqrt{x_t^T A_a^{-1} x_t} - \beta \log(1 + \text{load}_a) \right)
+\end{equation}
+This formulation balances the expected reward ($x_t^T \hat{\theta}_a$) with exploration ($\alpha$-scaled confidence bound) and explicitly penalizes routing to congested nodes ($\beta$-scaled load penalty).
+
+Crucially, our reward shaping heavily penalizes "fast but failed" responses and RPC crashes. This composite penalty strictly instructs the algorithm to avoid the "Fast Failure Trap"—a pitfall where traditional LOR algorithms erroneously flood weak nodes simply because they return errors rapidly.
+
+\subsection{Session-Aware State Management \& Chaos Engine} 
+Breaking away from single-turn static binding requires robust multi-turn state management. The router maintains a lightweight in-memory tracker mapping \texttt{session\_id} to its current \texttt{retry\_count}, allowing mid-dialogue dynamic rerouting if complexity suddenly spikes.
+
+To rigorously validate system robustness, we integrated a runtime Chaos Engine. At a predefined threshold (e.g., $t=30s$), the engine dynamically overwrites worker parameters via gRPC, injecting artificial capability degradation and severe latency spikes to simulate Out-Of-Memory (OOM) or queue congestion. This engineering mechanism proves that the LUCB router can instantly perceive performance collapses and dynamically redirect traffic, showcasing extreme robustness compared to hardcoded heuristics.
+
+\section{Evaluation}
+
+\subsection{Experimental Setup \& Baselines}
+To empirically validate the proposed architecture, we engineered a highly concurrent simulation environment on a Windows 11 host using the WSL Ubuntu subsystem and an asynchronous Python runtime. This setup rigorously tests the gateway's inherent overhead and concurrency management. We simulated a heterogeneous LLM inference cluster comprising two distinct profiles: a "Fast Worker" (representing lightweight models with low latency but limited reasoning capacity) and a "Slow Worker" (representing heavy reasoning models with high capacity but substantial latency). 
+
+To benchmark LUCB, we evaluated it against three representative baselines: Round-Robin (RR) and Least Outstanding Requests (LOR), which represent blind, latency-driven load balancing; and Quality Threshold (QT), representing a hardcoded static binding policy. 
+
+\textit{Crucially, to comprehensively evaluate system performance, we executed a rigorous grid search across 12 distinct scenarios (comprising over 360 individual runs) via an automated testing framework. However, in this report, we distill our analysis to three highly representative corner cases. These stress tests best illustrate LUCB's fundamental advantages in navigating complex system bottlenecks.}
+
+\subsection{Performance Metrics}
+In heterogeneous LLM clusters, analyzing throughput---Queries Per Second (QPS)---in isolation is highly deceptive. A system can achieve artificially high QPS by rapidly failing requests on weak nodes. Therefore, true user experience must be evaluated through a tension of complementary metrics:
+\begin{itemize}
+    \item \textbf{Success Rate:} The absolute percentage of correctly resolved queries, serving as the primary quality constraint.
+    \item \textbf{P95 Latency:} The 95th percentile response time, capturing the tail latency that dictates system responsiveness under load.
+    \item \textbf{Mean Retries:} The average number of attempts required to resolve a user session, directly quantifying friction cost.
+\end{itemize}
+
+\subsection{Results and Analysis}
+
+\subsubsection{Overcoming the Fast Failure Trap} 
+Our first stress test examines a heavily complex workload where traditional latency-aware algorithms typically collapse. The LOR baseline, designed to route traffic to nodes with the shortest queues, fundamentally misinterprets the heterogeneous environment. Because the weak node fails complex tasks almost instantly, its queue remains perpetually empty. Consequently, LOR aggressively floods the weak node with the most difficult requests. 
+
+This mechanism creates the illusion of a highly performant system, yielding an impressive throughput of 99 req/sec. However, this QPS is entirely driven by "lightspeed errors," resulting in an abysmal success rate of only 23\%. The LUCB algorithm successfully identified this trap. By relying on its composite reward function rather than raw queue depth, LUCB accepted a necessary reduction in apparent throughput to 34 req/sec, but insisted on routing complex tasks to the capable node. This strategic routing achieved a dominant success rate of 72\%, effectively circumventing the fast failure trap.
+
+\begin{figure}[htbp]
+  \centering
+  % [LOCAL COMPILE INSTRUCTION]: Uncomment the line below and comment out the \framebox to render the actual plot in pdflatex.
+  \includegraphics[width=\textwidth]{figures/11_scenario_comprehensive_breakdown/s09_idea2_fast_failure_trap/s09_idea2_fast_failure_trap_combined.png}
+%   \framebox{\parbox{\textwidth}{\centering \vspace{1.5cm} \textbf{Figure: s09 Fast Failure Trap Combined Metrics} \\ \small\textit{Placeholder for Online Preview. Uncomment \texttt{\textbackslash includegraphics} locally.} \vspace{1.5cm}}}
+  \caption{Comprehensive metrics for Scenario 09 (Fast Failure Trap). LOR achieves high QPS but an extremely low success rate, whereas LUCB strategically prioritizes task resolution.}
+  \label{fig:s09_fast_failure}
+\end{figure}
+
+\subsubsection{Unmatched Robustness Under Chaos} 
+To evaluate extreme system robustness, we simulated an unpredictable hardware degradation scenario. At $t=30s$, the highly capable "Slow Worker" collapsed, causing its capability to plummet and its latency to spike to over 1200ms. 
+
+Baselines relying on static session binding were entirely blind to this runtime anomaly. As a result, users bound to the degraded node experienced severe queue starvation, causing the baseline P95 tail latency to spiral out of control to 1438 ms (observed in both RR and LOR). In stark contrast, LUCB demonstrated unmatched dynamic robustness. Leveraging its exponential forgetting factor, the algorithm rapidly detected the cliff-edge drop in expected rewards from the degraded node. It instantaneously rerouted traffic, capping the P95 latency at a stable 799 ms and preserving system availability without any manual intervention.
+
+\begin{figure}[htbp]
+  \centering
+  % [LOCAL COMPILE INSTRUCTION]: Uncomment the line below and comment out the \framebox to render the actual plot in pdflatex.
+  \includegraphics[width=\textwidth]{figures/11_scenario_comprehensive_breakdown/s12_idea5_capable_node_collapse/s12_idea5_capable_node_collapse_combined.png}
+%   \framebox{\parbox{\textwidth}{\centering \vspace{1.5cm} \textbf{Figure: s12 Capable Node Collapse Combined Metrics} \\ \small\textit{Placeholder for Online Preview. Uncomment \texttt{\textbackslash includegraphics} locally.} \vspace{1.5cm}}}
+  \caption{Performance under chaos injection (Scenario 12). LUCB maintains a stable P95 latency boundary by dynamically circumventing the degraded node.}
+  \label{fig:s12_chaos}
+\end{figure}
+
+\subsubsection{Retry Convergence and Session Efficiency} 
+Dialogue complexity inevitably escalates in deep, multi-turn sessions. Static binding fails here because a node chosen for a simple greeting cannot handle subsequent complex reasoning, leading to endless user retries. 
+
+We demonstrate that embedding the \texttt{retry\_count} into the state vector acts as a zero-latency, highly predictive feature. LUCB successfully learned the underlying logical boundary: a \texttt{retry\_count > 0} heavily implies that the previous lightweight attempt failed due to escalated complexity. The algorithm maps this state to a severe expected reward penalty for the weak node, instantly escalating the subsequent retry to the highly capable node. This intelligent escalation effectively broke the infinite retry loop, compressing the average number of retries per session from over 0.75 (for latency-driven dynamic baselines like RR and LOR) down to a highly efficient 0.54 for LUCB, thereby maximizing compute utility and minimizing user friction.
+
+\begin{figure}[htbp]
+  \centering
+  % [LOCAL COMPILE INSTRUCTION]: Uncomment the line below and comment out the \framebox to render the actual plot in pdflatex.
+  \includegraphics[width=\textwidth]{figures/11_scenario_comprehensive_breakdown/s11_idea4_retry_convergence/s11_idea4_retry_convergence_combined.png}
+%   \framebox{\parbox{\textwidth}{\centering \vspace{1.5cm} \textbf{Figure: s11 Retry Convergence Combined Metrics} \\ \small\textit{Placeholder for Online Preview. Uncomment \texttt{\textbackslash includegraphics} locally.} \vspace{1.5cm}}}
+  \caption{Session efficiency analysis (Scenario 11). LUCB leverages the implicit retry feature to significantly reduce the mean number of retries required to resolve user sessions.}
+  \label{fig:s11_retry}
+\end{figure}
+
+\section{Conclusion and Future Work}
+In this report, we addressed the critical limitations of static routing policies in highly heterogeneous LLM clusters. We introduced a dynamic, per-turn routing architecture powered by the LUCB algorithm. By leveraging a composite reward function and embedding the user retry count into the state space, our system effectively circumvents the fast failure trap. Experimental evaluations confirm that this approach prioritizes absolute generation quality over deceptive throughput, exhibits extreme system robustness under unpredictable node degradation, and significantly reduces user friction in deep dialogue sessions.
+
+Several avenues remain for future exploration. First, transitioning from simulated environments to real-world inference engines, such as vLLM, will validate the router's performance against actual KV-cache contention and hardware constraints. Second, upgrading the decision engine from LUCB to NeuralUCB could enable non-linear feature extraction for more nuanced prompt routing. Finally, integrating financial token costs into the reward formulation will yield a budget-aware routing framework tailored for enterprise deployments.
+
+\begin{thebibliography}{99}
+\bibitem{routellm}
+I. Ong et al., ``RouteLLM: Learning to Route LLMs with Preference Data,'' \textit{arXiv preprint arXiv:2406.18665}, 2024.
+
+\bibitem{power_of_two}
+M. Mitzenmacher, ``The power of two choices in randomized load balancing,'' \textit{IEEE Transactions on Parallel and Distributed Systems}, vol. 12, no. 10, pp. 1094-1104, 2001.
+
+\bibitem{lor_limitations}
+A. Detti and L. Funari, ``Critical Limitations of the Least Outstanding Request Load Balancing Policy in Service Meshes for Large-Scale Microservice Applications,'' \textit{IEEE Transactions on Network and Service Management}, vol. 22, no. 6, pp. 5452-5463, 2025.
+
+\bibitem{metallm} 
+Quang H. Nguyen et al., ``MetaLLM: A High-performant and Cost-efficient Dynamic Framework for Wrapping LLMs,'' \textit{arXiv preprint arXiv:2407.10834}, 2024.
+
+\bibitem{poon_online}
+M. Poon et al., ``Online Multi-LLM Selection via Contextual Bandits under Unstructured Context Evolution,'' \textit{arXiv preprint}, 2025.
+\end{thebibliography}
+
+\end{document}

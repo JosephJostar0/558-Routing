@@ -1,0 +1,349 @@
+batch:
+  id: session_v5
+  repeats: 30
+  base_seed: 114514
+  max_retries: 2
+  timeout_sec: 2700
+
+global:
+  requests: 10000
+  concurrent_limit: 20
+  policies:
+    - round_robin
+    # - random
+    - least_outstanding
+    - quality_threshold
+    # - success_rate_greedy
+    # - bucketed_success_rate_greedy
+    # - oracle_capability
+    - linucb
+  routing:
+    routing_mode: sticky_session      # sticky_session for baselines; linucb auto-overrides to dynamic_per_turn
+    linucb_alpha: 0.5
+    linucb_lambda: 0.2
+    linucb_feature_dim: 4             # [complexity, length, domain_id, retry_count_normalized]
+    linucb_forgetting_factor: 0.99    # 时间遗忘因子 γ；越小越快适应突变，1.0 表示不遗忘
+    linucb_congestion_beta: 0.15      # 拥塞惩罚系数 β；>0 时对高 in-flight worker 降权
+    reward_max_latency_ms: 700.0
+    reward_success_weight: 0.85
+    reward_latency_penalty_weight: 1.3
+    reward_failed_response_penalty: -0.9
+    reward_rpc_failure_penalty: -1.2
+    # 动态耐心衰减重试参数
+    retry_initial_prob: 0.8           # 首次重试触发概率 80%
+    retry_decay: 0.5                  # 每次失败后耐心减半
+    retry_max: 3                      # 系统级硬上限（熔断器）
+
+scenarios:
+  # ══════════════════════════════════════════════════════════════════
+  # 基准异质性网格（mid / large gap × simple / complex / balanced）
+  # 全部升级为 session 模式（5 轮对话），以激活 retry_count 特征维度。
+  # 删除 small gap 组（s1/s2/s7）：差距过小，区分度不足，不作为对比核心。
+  # ══════════════════════════════════════════════════════════════════
+  - id: s01_gap_mid_simple_heavy
+    description: Mid gap, simple-heavy — session mode (5 turns)
+    heterogeneity_level: mid
+    workload_mix: simple_heavy
+    worker_profiles:
+      fast:
+        capability: 0.35
+        base_latency_ms: 60
+        latency_std: 10
+      slow:
+        capability: 0.80
+        base_latency_ms: 220
+        latency_std: 35
+    workload:
+      simple_ratio: 0.80
+      simple_complexity_range: [0.10, 0.40]
+      complex_complexity_range: [0.70, 1.00]
+    session:
+      num_sessions: 500
+      turns_per_session: 5
+      concurrent_sessions: 20
+
+  - id: s02_gap_mid_complex_heavy
+    description: Mid gap, complex-heavy — session mode (5 turns)
+    heterogeneity_level: mid
+    workload_mix: complex_heavy
+    worker_profiles:
+      fast:
+        capability: 0.35
+        base_latency_ms: 60
+        latency_std: 10
+      slow:
+        capability: 0.80
+        base_latency_ms: 220
+        latency_std: 35
+    workload:
+      simple_ratio: 0.20
+      simple_complexity_range: [0.10, 0.40]
+      complex_complexity_range: [0.70, 1.00]
+    session:
+      num_sessions: 500
+      turns_per_session: 5
+      concurrent_sessions: 20
+
+  - id: s03_gap_large_simple_heavy
+    description: Large gap, simple-heavy — session mode (5 turns)
+    heterogeneity_level: large
+    workload_mix: simple_heavy
+    worker_profiles:
+      fast:
+        capability: 0.30
+        base_latency_ms: 50
+        latency_std: 10
+      slow:
+        capability: 0.90
+        base_latency_ms: 500
+        latency_std: 100
+    workload:
+      simple_ratio: 0.80
+      simple_complexity_range: [0.10, 0.40]
+      complex_complexity_range: [0.70, 1.00]
+    session:
+      num_sessions: 500
+      turns_per_session: 5
+      concurrent_sessions: 20
+
+  - id: s04_gap_large_complex_heavy
+    description: Large gap, complex-heavy — session mode (5 turns)
+    heterogeneity_level: large
+    workload_mix: complex_heavy
+    worker_profiles:
+      fast:
+        capability: 0.30
+        base_latency_ms: 50
+        latency_std: 10
+      slow:
+        capability: 0.90
+        base_latency_ms: 500
+        latency_std: 100
+    workload:
+      simple_ratio: 0.20
+      simple_complexity_range: [0.10, 0.40]
+      complex_complexity_range: [0.70, 1.00]
+    session:
+      num_sessions: 500
+      turns_per_session: 5
+      concurrent_sessions: 20
+
+  - id: s05_gap_mid_balanced
+    description: Mid gap, balanced — session mode (5 turns)
+    heterogeneity_level: mid
+    workload_mix: balanced
+    worker_profiles:
+      fast:
+        capability: 0.35
+        base_latency_ms: 60
+        latency_std: 10
+      slow:
+        capability: 0.80
+        base_latency_ms: 220
+        latency_std: 35
+    workload:
+      simple_ratio: 0.50
+      simple_complexity_range: [0.10, 0.40]
+      complex_complexity_range: [0.70, 1.00]
+    session:
+      num_sessions: 500
+      turns_per_session: 5
+      concurrent_sessions: 20
+
+  - id: s06_gap_large_balanced
+    description: Large gap, balanced — session mode (5 turns)
+    heterogeneity_level: large
+    workload_mix: balanced
+    worker_profiles:
+      fast:
+        capability: 0.30
+        base_latency_ms: 50
+        latency_std: 10
+      slow:
+        capability: 0.90
+        base_latency_ms: 500
+        latency_std: 100
+    workload:
+      simple_ratio: 0.50
+      simple_complexity_range: [0.10, 0.40]
+      complex_complexity_range: [0.70, 1.00]
+    session:
+      num_sessions: 500
+      turns_per_session: 5
+      concurrent_sessions: 20
+
+  # ══════════════════════════════════════════════════════════════════
+  # Idea 1: 会话深度消融实验 (Session Depth Ablation)
+  # 对比单轮 vs 深度10轮对话下各算法的表现差异。
+  # 预期: 深度对话场景中 LUCB 凭借逐轮重路由拉开差距。
+  # ══════════════════════════════════════════════════════════════════
+  - id: s07_idea1_single_turn_baseline
+    description: "Idea 1 - Session depth ablation: single-turn baseline (turn_length=1)"
+    heterogeneity_level: large
+    workload_mix: complex_heavy
+    worker_profiles:
+      fast:
+        capability: 0.30
+        base_latency_ms: 50
+        latency_std: 10
+      slow:
+        capability: 0.90
+        base_latency_ms: 500
+        latency_std: 100
+    workload:
+      simple_ratio: 0.20
+      simple_complexity_range: [0.10, 0.40]
+      complex_complexity_range: [0.70, 1.00]
+    session:
+      num_sessions: 500
+      turns_per_session: 1
+      concurrent_sessions: 20
+
+  - id: s08_idea1_deep_conversation
+    description: "Idea 1 - Session depth ablation: deep 10-turn dialogue with escalating complexity"
+    heterogeneity_level: large
+    workload_mix: complex_heavy
+    worker_profiles:
+      fast:
+        capability: 0.30
+        base_latency_ms: 50
+        latency_std: 10
+      slow:
+        capability: 0.90
+        base_latency_ms: 500
+        latency_std: 100
+    workload:
+      simple_ratio: 0.20
+      simple_complexity_range: [0.10, 0.40]
+      complex_complexity_range: [0.70, 1.00]
+    session:
+      num_sessions: 500
+      turns_per_session: 10
+      concurrent_sessions: 20
+
+  # ══════════════════════════════════════════════════════════════════
+  # Idea 2: 验证"快速失败陷阱" (The Fast Failure Trap)
+  # 高复杂度请求涌入时，LOR 会把流量全灌给"快速失败"的弱节点。
+  # 预期: LOR 吞吐高但成功率接近 0%；LUCB 感知到代价后规避陷阱。
+  # ══════════════════════════════════════════════════════════════════
+  - id: s09_idea2_fast_failure_trap
+    description: "Idea 2 - Fast failure trap: LOR floods the weak-but-quick node"
+    heterogeneity_level: extreme
+    workload_mix: complex_only
+    worker_profiles:
+      fast:
+        capability: 0.10      # 极弱，无法处理复杂任务
+        base_latency_ms: 20   # 但响应极快（光速报错）
+        latency_std: 5
+      slow:
+        capability: 0.90
+        base_latency_ms: 600
+        latency_std: 120
+    workload:
+      simple_ratio: 0.05      # 几乎全是高复杂度请求
+      simple_complexity_range: [0.10, 0.40]
+      complex_complexity_range: [0.80, 1.00]
+    # turns_per_session: 1 — 单轮会话，保持与其他场景一致的 session 入口
+    session:
+      num_sessions: 500
+      turns_per_session: 1
+      concurrent_sessions: 20
+
+  # ══════════════════════════════════════════════════════════════════
+  # Idea 3: 故障注入下的健壮性极限测试 (Robustness under Chaos)
+  # 实验进行 30s 后，fast worker 能力骤降 + 延迟飙升。
+  # 预期: Sticky/RR 产生大量超时和报错; LUCB 快速感知并迁移流量。
+  # ══════════════════════════════════════════════════════════════════
+  - id: s10_idea3_chaos_robustness
+    description: "Idea 3 - Chaos injection: fast worker degrades at t=30s"
+    heterogeneity_level: large
+    workload_mix: complex_heavy
+    worker_profiles:
+      fast:
+        capability: 0.30
+        base_latency_ms: 50
+        latency_std: 10
+      slow:
+        capability: 0.90
+        base_latency_ms: 500
+        latency_std: 100
+    workload:
+      simple_ratio: 0.20
+      simple_complexity_range: [0.10, 0.40]
+      complex_complexity_range: [0.70, 1.00]
+    # 长 session 序列能具体展示 sticky 策略的断崖下跌：
+    # 当用户已经在第 4 轮对话，此时 t=30s 节点降级，
+    # sticky 策略会把剧余所有轮都钁压到降级节点。
+    session:
+      num_sessions: 500
+      turns_per_session: 10
+      concurrent_sessions: 20
+    chaos:
+      trigger_after_sec: 30       # 实验开始 30s 后触发（与流量异步）
+      target_worker: worker-fast
+      capability_score: 0.05      # 能力暴跌至 0.05
+      base_latency_ms: 350.0      # 延迟同步飙升
+      latency_std: 80.0
+
+  # ══════════════════════════════════════════════════════════════════
+  # Idea 4: LLM 特有指标优化：平均重试收敛 (Average Retries to Success)
+  # 开启会话模式 + 重试感知，观察 LUCB 能否学习"高 retry_count = 更复杂"
+  # 预期: LUCB 在 retry_count>0 时倾向于路由高配 Worker，大幅降低重试均值。
+  # ══════════════════════════════════════════════════════════════════
+  - id: s11_idea4_retry_convergence
+    description: "Idea 4 - Retry convergence: LUCB learns to route high-retry requests to capable worker"
+    heterogeneity_level: large
+    workload_mix: complex_heavy
+    worker_profiles:
+      fast:
+        capability: 0.30
+        base_latency_ms: 50
+        latency_std: 10
+      slow:
+        capability: 0.90
+        base_latency_ms: 500
+        latency_std: 100
+    workload:
+      simple_ratio: 0.20
+      simple_complexity_range: [0.10, 0.40]
+      complex_complexity_range: [0.70, 1.00]
+      # 注：retry 参数由 global.routing 统一控制，batch_experiment.py 自动将其合并进 workload_cfg。
+      # 如需局部覆写（如提高 retry_max），可在此处添加对应字段。
+    session:
+      num_sessions: 1000
+      turns_per_session: 5
+      concurrent_sessions: 20
+
+  # ══════════════════════════════════════════════════════════════════
+  # Idea 5: 高配节点“平庸化”与延迟陷阱 (Capable Node Collapse)
+  # 实验进行 30s 后，原本处理能力强的 slow worker 发生故障。
+  # 状态：能力从 0.90 跌落至 0.30 (同 fast 节点)，且延迟从 500ms 飙升至 1200ms+。
+  # 预期: Sticky 策略将遭遇毁灭性打击；LUCB 必须识别出该节点已失去“处理复杂任务”的溢价权。
+  # ══════════════════════════════════════════════════════════════════
+  - id: s12_idea5_capable_node_collapse
+    description: "Idea 5 - Capable node collapse: slow worker degrades to low capability and extreme latency"
+    heterogeneity_level: large
+    workload_mix: balanced
+    worker_profiles:
+      fast:
+        capability: 0.30
+        base_latency_ms: 50
+        latency_std: 10
+      slow:
+        capability: 0.90
+        base_latency_ms: 500
+        latency_std: 100
+    workload:
+      simple_ratio: 0.50
+      simple_complexity_range: [0.10, 0.40]
+      complex_complexity_range: [0.70, 1.00]
+    session:
+      num_sessions: 500
+      turns_per_session: 5
+      concurrent_sessions: 20
+    chaos:
+      trigger_after_sec: 30       # 运行一段时间后注入故障
+      target_worker: worker-slow  # 针对高配节点
+      capability_score: 0.30      # 性能崩塌：下降到跟 fast 节点一样的水平
+      base_latency_ms: 1200.0     # 延迟飙升：不仅没能力，而且还慢
+      latency_std: 200.0
